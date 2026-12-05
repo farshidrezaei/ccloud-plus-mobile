@@ -72,14 +72,14 @@ fun UpdateToastBanner(
             Column {
                 Text(
                     text = "آپدیت جدید (${updateInfo.latestVersion}) منتشر شد",
-                    style = CCloudTypography.labelLarge,
+                    style = CCloudTypography.TitleSmall,
                     color = CCloudColors.TextPrimary,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
                 )
                 Text(
                     text = "برای دریافت آخرین نسخه کلیک کنید",
-                    style = CCloudTypography.bodySmall,
+                    style = CCloudTypography.BodySmall,
                     color = CCloudColors.TextSecondary,
                     fontSize = 11.sp,
                     maxLines = 1
@@ -100,7 +100,7 @@ fun UpdateToastBanner(
             ) {
                 Text(
                     text = "دانلود",
-                    style = CCloudTypography.labelMedium,
+                    style = CCloudTypography.ButtonText,
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
