@@ -117,6 +117,16 @@ com.farshidrezaei.ccloudplus/
 
 ---
 
+## 📥 Download & Updates
+
+CCloud+ is distributed exclusively via **GitHub Releases** (no Google Play version).
+
+- **Latest Release APK**: Download directly from [GitHub Releases](https://github.com/farshidrezaei/ccloud-plus-mobile/releases/latest).
+- **In-App Update Notification**: On launch, the app checks `releases/latest` on GitHub and displays a non-intrusive toast banner whenever a newer version is available.
+- **One-Tap Update**: Tapping **دانلود (Download)** downloads the `.apk` directly via Android `DownloadManager` and opens the system installer automatically (falling back to the release page in the browser if needed).
+
+---
+
 ## 📄 License & Credits
 
 - Upstream Project: [CCloud](https://github.com/code3-dev/CCloud) by [Hossein Pira (code3-dev)](https://github.com/code3-dev).

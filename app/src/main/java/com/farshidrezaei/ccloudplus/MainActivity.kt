@@ -6,16 +6,23 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.google.accompanist.systemuicontroller.rememberSystemUiController
@@ -23,7 +30,10 @@ import com.farshidrezaei.ccloudplus.core.theme.AppThemeMode
 import com.farshidrezaei.ccloudplus.core.theme.CCloudColors
 import com.farshidrezaei.ccloudplus.core.theme.CCloudTheme
 import com.farshidrezaei.ccloudplus.core.theme.ThemeManager
+import com.farshidrezaei.ccloudplus.core.update.AppUpdateManager
+import com.farshidrezaei.ccloudplus.core.update.UpdateInfo
 import com.farshidrezaei.ccloudplus.core.utils.DeviceUtils
+import com.farshidrezaei.ccloudplus.ui.components.UpdateToastBanner
 import com.farshidrezaei.ccloudplus.ui.navigation.AppNavigation
 import com.farshidrezaei.ccloudplus.ui.navigation.AppScreens
 import com.farshidrezaei.ccloudplus.ui.navigation.GlassBottomNavigation
@@ -88,6 +98,13 @@ fun MainApp() {
         }
     }
 
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var isUpdateToastDismissed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        availableUpdate = AppUpdateManager.checkForUpdate(context)
+    }
+
     // Enforce 100% Native RTL Layout
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Box(
@@ -135,6 +152,33 @@ fun MainApp() {
                     ) {
                         AppNavigation(navController = navController)
                     }
+                }
+            }
+
+            // Floating update toast banner when a newer GitHub release is available
+            val updateToShow = availableUpdate
+            AnimatedVisibility(
+                visible = updateToShow != null && !isUpdateToastDismissed,
+                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = if (!isTv && currentScreen.showBottomBar) 84.dp else 20.dp
+                    )
+            ) {
+                if (updateToShow != null) {
+                    UpdateToastBanner(
+                        updateInfo = updateToShow,
+                        onDownload = {
+                            isUpdateToastDismissed = true
+                            AppUpdateManager.downloadAndInstall(context, updateToShow)
+                        },
+                        onDismiss = { isUpdateToastDismissed = true }
+                    )
                 }
             }
         }

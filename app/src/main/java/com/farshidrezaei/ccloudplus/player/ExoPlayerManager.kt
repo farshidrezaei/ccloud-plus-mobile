@@ -13,6 +13,7 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.TrackSelector
 import com.farshidrezaei.ccloudplus.core.config.ApiConfig
 import com.farshidrezaei.ccloudplus.core.config.AppConstants
 import java.io.File
@@ -48,7 +49,7 @@ object ExoPlayerManager {
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
-    fun createOptimizedPlayer(context: Context): ExoPlayer {
+    fun createOptimizedPlayer(context: Context, trackSelector: TrackSelector? = null): ExoPlayer {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 AppConstants.DEFAULT_BUFFER_MIN_MS,
@@ -63,6 +64,11 @@ object ExoPlayerManager {
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
 
         return ExoPlayer.Builder(context.applicationContext)
+            .apply {
+                if (trackSelector != null) {
+                    setTrackSelector(trackSelector)
+                }
+            }
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setSeekForwardIncrementMs(10000)

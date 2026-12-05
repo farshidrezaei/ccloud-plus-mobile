@@ -6,6 +6,10 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Typeface
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -52,7 +56,9 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -95,6 +101,7 @@ import com.farshidrezaei.ccloudplus.data.model.FontSettings
 import com.farshidrezaei.ccloudplus.data.model.WatchedEpisode
 import com.farshidrezaei.ccloudplus.core.utils.StorageUtils
 import com.farshidrezaei.ccloudplus.core.theme.CCloudColors
+import com.farshidrezaei.ccloudplus.core.theme.DarkColorPalette
 import com.farshidrezaei.ccloudplus.core.theme.FontManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -358,11 +365,26 @@ fun VideoPlayerScreen(
     val context = LocalContext.current
     var isPlaying by remember { mutableStateOf(true) }
     var currentPosition by remember { mutableStateOf(0L) }
+    var bufferedPosition by remember { mutableStateOf(0L) }
     var duration by remember { mutableStateOf(0L) }
     var showControls by remember { mutableStateOf(true) }
     var isSeeking by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(true) }
     var playerError by remember { mutableStateOf<String?>(null) }
     var isRetrying by remember { mutableStateOf(false) }
+    var retryPosition by remember { mutableStateOf(0L) }
+    var isNetworkAvailable by remember {
+        mutableStateOf(
+            try {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                val network = cm.activeNetwork
+                val caps = cm.getNetworkCapabilities(network)
+                caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            } catch (e: Exception) {
+                true
+            }
+        )
+    }
     var showForwardIndicator by remember { mutableStateOf(false) }
     var showRewindIndicator by remember { mutableStateOf(false) }
     var wasPlayingBeforeSeek by remember { mutableStateOf(false) }
@@ -435,9 +457,7 @@ fun VideoPlayerScreen(
             val selector = DefaultTrackSelector(context)
             trackSelector = selector
             
-            ExoPlayer.Builder(context)
-                .setTrackSelector(selector)
-                .build().apply {
+            ExoPlayerManager.createOptimizedPlayer(context, selector).apply {
                     try {
                         setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl)))
                         prepare()
@@ -451,6 +471,7 @@ fun VideoPlayerScreen(
                     } catch (e: Exception) {
                         // Don't show error, just mark as retrying
                         isRetrying = true
+                        isBuffering = true
                     }
                 }
         } catch (e: Exception) {
@@ -566,32 +587,95 @@ fun VideoPlayerScreen(
         }
     }
     
+    // Monitor network connectivity for automatic seamless recovery
+    DisposableEffect(context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                isNetworkAvailable = true
+            }
+
+            override fun onLost(network: Network) {
+                val active = cm?.activeNetwork
+                val caps = cm?.getNetworkCapabilities(active)
+                isNetworkAvailable = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            }
+        }
+        try {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm?.registerNetworkCallback(request, callback)
+        } catch (e: Exception) {
+            // Ignore registration errors
+        }
+        onDispose {
+            try {
+                cm?.unregisterNetworkCallback(callback)
+            } catch (e: Exception) {
+                // Ignore unregistration errors
+            }
+        }
+    }
+
+    // Automatically retry playback when network is available and player errored
+    LaunchedEffect(isRetrying, isNetworkAvailable, exoPlayer) {
+        if (!isRetrying || exoPlayer == null) return@LaunchedEffect
+        while (isRetrying) {
+            if (isNetworkAvailable) {
+                try {
+                    val resumePos = maxOf(retryPosition, currentPosition)
+                    exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl)))
+                    exoPlayer.prepare()
+                    if (resumePos > 0) {
+                        exoPlayer.seekTo(resumePos)
+                    }
+                    exoPlayer.playWhenReady = isPlaying
+                    // Wait before next attempt if it doesn't reach STATE_READY
+                    delay(3000)
+                } catch (e: Exception) {
+                    delay(3000)
+                }
+            } else {
+                // Wait until network becomes available (LaunchedEffect restarts on change)
+                delay(1000)
+            }
+        }
+    }
+
     // Listen to player events and handle cleanup
     val playerListener = remember(exoPlayer) {
         object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                // Only update isPlaying if we're not currently seeking
-                if (!isSeeking) {
-                    isPlaying = playing
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // Keep user/system play intent in sync without overwriting it during buffering
+                if (!isSeeking && reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                    isPlaying = playWhenReady
                 }
             }
-            
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 try {
-                    if (playbackState == Player.STATE_READY) {
-                        duration = exoPlayer?.duration ?: 0L
-                        
-                        // After the player is ready (especially after a retry), 
-                        // ensure the playWhenReady state is consistent with our UI state
-                        if (exoPlayer != null && !isRetrying) {
+                    when (playbackState) {
+                        Player.STATE_BUFFERING -> {
+                            isBuffering = true
+                        }
+                        Player.STATE_READY -> {
+                            isBuffering = false
+                            isRetrying = false
+                            playerError = null
+                            duration = exoPlayer?.duration ?: 0L
                             exoPlayer?.playWhenReady = isPlaying
                         }
-                    } else if (playbackState == Player.STATE_ENDED) {
-                        // Video ended, pause the player
-                        isPlaying = false
+                        Player.STATE_ENDED -> {
+                            isBuffering = false
+                            isPlaying = false
+                        }
+                        Player.STATE_IDLE -> {
+                            isBuffering = isRetrying
+                        }
                     }
                 } catch (e: Exception) {
-                    // Ignore duration errors
+                    // Ignore state errors
                 }
             }
             
@@ -610,37 +694,11 @@ fun VideoPlayerScreen(
             }
             
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                // Don't show error message, just mark as retrying
+                // Enter loading/retrying state without pausing user intent (isPlaying stays intact)
+                retryPosition = maxOf(currentPosition, exoPlayer?.currentPosition ?: 0L)
                 isRetrying = true
+                isBuffering = true
                 playerError = error.message
-                
-                // Store current position before retrying
-                val retryPosition = currentPosition
-                val wasPlaying = isPlaying // Store whether it was playing before the error
-                
-                // Attempt to retry after a delay
-                CoroutineScope(Dispatchers.Main).launch {
-                    delay(3000) // Wait 3 seconds before retrying
-                    try {
-                        exoPlayer?.let { player ->
-                            // Retry loading the media
-                            player.setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl)))
-                            player.prepare()
-                            // Seek to the stored position after preparing
-                            player.seekTo(retryPosition)
-                            
-                            // Resume playback if it was playing before the error
-                            player.playWhenReady = wasPlaying
-                            
-                            // Update the UI state to match the player state
-                            isPlaying = wasPlaying
-                            isRetrying = false
-                            playerError = null
-                        }
-                    } catch (e: Exception) {
-                        // If retry fails, keep isRetrying true
-                    }
-                }
             }
         }
     }
@@ -665,24 +723,23 @@ fun VideoPlayerScreen(
         }
     }
     
-    // Periodically update the current position for real-time progress tracking
-    LaunchedEffect(exoPlayer, isPlaying) {
+    // Periodically update the current position and buffered position for real-time progress tracking
+    LaunchedEffect(exoPlayer) {
         if (exoPlayer == null) return@LaunchedEffect
         
         try {
             while (true) {
                 delay(100) // Update every 100ms for smooth progress tracking
-                if (isPlaying && !isSeeking) {
-                    try {
-                        exoPlayer?.let { player ->
-                            if (player.isPlaying) {
-                                currentPosition = player.currentPosition
-                                duration = player.duration
-                            }
+                try {
+                    exoPlayer?.let { player ->
+                        bufferedPosition = player.bufferedPosition.coerceAtLeast(0L)
+                        if (isPlaying && !isSeeking && player.isPlaying) {
+                            currentPosition = player.currentPosition
+                            duration = player.duration
                         }
-                    } catch (e: Exception) {
-                        // Ignore position/duration errors
                     }
+                } catch (e: Exception) {
+                    // Ignore position/duration errors
                 }
             }
         } catch (e: Exception) {
@@ -926,12 +983,36 @@ fun VideoPlayerScreen(
             }
         }
         
+        // Buffering / reconnecting loading indicator when controls are hidden
+        if (!showControls && (isBuffering || isRetrying)) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .background(
+                            color = CCloudColors.BackgroundOled.copy(alpha = 0.7f),
+                            shape = androidx.compose.foundation.shape.CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = CCloudColors.AccentRed,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+            }
+        }
+
         // Custom controls overlay
         if (showControls) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.5f))
+                    .background(CCloudColors.BackgroundOled.copy(alpha = 0.5f))
             ) {
                 // Top bar with back button, video title and settings
                 Box(
@@ -1023,7 +1104,7 @@ fun VideoPlayerScreen(
                             )
                         }
 
-                        // Play / Pause in signature CCloud+ Red
+                        // Play / Pause / Buffering in signature CCloud+ Red
                         IconButton(
                             onClick = { isPlaying = !isPlaying },
                             modifier = Modifier
@@ -1033,12 +1114,20 @@ fun VideoPlayerScreen(
                                     shape = androidx.compose.foundation.shape.CircleShape
                                 )
                         ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause" else "Play",
-                                tint = Color.White,
-                                modifier = Modifier.size(36.dp)
-                            )
+                            if (isBuffering || isRetrying) {
+                                CircularProgressIndicator(
+                                    color = DarkColorPalette.textPrimary,
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play",
+                                    tint = DarkColorPalette.textPrimary,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                            }
                         }
 
                         // Forward 10s
@@ -1071,52 +1160,80 @@ fun VideoPlayerScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.7f))
+                        .background(CCloudColors.BackgroundOled.copy(alpha = 0.75f))
                         .padding(16.dp)
                 ) {
-                    // Progress slider with retry animation
+                    // Progress slider with buffered/cached track & retry animation
                     if (isRetrying) {
                         androidx.compose.material3.LinearProgressIndicator(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 8.dp),
-                            color = CCloudColors.AccentRed
+                            color = CCloudColors.AccentRed,
+                            trackColor = DarkColorPalette.textPrimary.copy(alpha = 0.2f)
                         )
                     } else {
-                        Slider(
-                            value = if (duration > 0) currentPosition.toFloat() / duration.toFloat() else 0f,
-                            onValueChange = { progress ->
-                                if (!isSeeking) {
-                                    wasPlayingBeforeSeek = isPlaying
-                                }
-                                isSeeking = true
-                                val newPosition = (progress * duration).toLong()
-                                try {
-                                    exoPlayer?.seekTo(newPosition)
-                                    currentPosition = newPosition
-                                    if (wasPlayingBeforeSeek) {
-                                        exoPlayer?.playWhenReady = true
+                        val bufferedFraction = if (duration > 0) {
+                            (bufferedPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            // Unbuffered & buffered track layer aligned with Slider track
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(DarkColorPalette.textPrimary.copy(alpha = 0.2f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(bufferedFraction)
+                                        .height(4.dp)
+                                        .background(DarkColorPalette.textPrimary.copy(alpha = 0.45f))
+                                )
+                            }
+
+                            Slider(
+                                value = if (duration > 0) (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f,
+                                onValueChange = { progress ->
+                                    if (!isSeeking) {
+                                        wasPlayingBeforeSeek = isPlaying
                                     }
-                                } catch (e: Exception) {
-                                    // Ignore seek errors
-                                }
-                            },
-                            onValueChangeFinished = {
-                                isSeeking = false
-                                try {
-                                    exoPlayer?.playWhenReady = wasPlayingBeforeSeek
-                                    isPlaying = wasPlayingBeforeSeek
-                                } catch (e: Exception) {
-                                    // Ignore errors
-                                }
-                            },
-                            colors = androidx.compose.material3.SliderDefaults.colors(
-                                thumbColor = CCloudColors.AccentRed,
-                                activeTrackColor = CCloudColors.AccentRed,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                                    isSeeking = true
+                                    val newPosition = (progress * duration).toLong()
+                                    try {
+                                        exoPlayer?.seekTo(newPosition)
+                                        currentPosition = newPosition
+                                        if (wasPlayingBeforeSeek) {
+                                            exoPlayer?.playWhenReady = true
+                                        }
+                                    } catch (e: Exception) {
+                                        // Ignore seek errors
+                                    }
+                                },
+                                onValueChangeFinished = {
+                                    isSeeking = false
+                                    try {
+                                        exoPlayer?.playWhenReady = wasPlayingBeforeSeek
+                                        isPlaying = wasPlayingBeforeSeek
+                                    } catch (e: Exception) {
+                                        // Ignore errors
+                                    }
+                                },
+                                colors = androidx.compose.material3.SliderDefaults.colors(
+                                    thumbColor = CCloudColors.AccentRed,
+                                    activeTrackColor = CCloudColors.AccentRed,
+                                    inactiveTrackColor = Color.Transparent
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                     
                     // Time and controls row
@@ -1126,7 +1243,7 @@ fun VideoPlayerScreen(
                     ) {
                         Text(
                             text = formatTime(currentPosition),
-                            color = Color.White,
+                            color = DarkColorPalette.textPrimary,
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontManager.loadFontFamily(context, fontSettings.fontType)
                         )
@@ -1137,26 +1254,21 @@ fun VideoPlayerScreen(
                         if (isRetrying) {
                             Text(
                                 text = "Retrying...",
-                                color = Color.White,
+                                color = CCloudColors.AccentRed,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier
                                     .clickable { 
                                         // Manual retry
                                         try {
                                             exoPlayer?.let { player ->
-                                                // Store current position and playback state before retrying
-                                                val retryPosition = currentPosition
-                                                val wasPlaying = isPlaying // Store whether it was playing before the retry
+                                                val resumePos = maxOf(retryPosition, currentPosition)
+                                                isBuffering = true
                                                 player.setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl)))
                                                 player.prepare()
-                                                // Seek to the stored position after preparing
-                                                player.seekTo(retryPosition)
-                                                // Resume playback if it was playing before the retry
-                                                player.playWhenReady = wasPlaying
-                                                // Update the UI state to match the player state
-                                                isPlaying = wasPlaying
-                                                isRetrying = false
-                                                playerError = null
+                                                if (resumePos > 0) {
+                                                    player.seekTo(resumePos)
+                                                }
+                                                player.playWhenReady = isPlaying
                                             }
                                         } catch (e: Exception) {
                                             // If manual retry fails, keep isRetrying true
@@ -1171,7 +1283,7 @@ fun VideoPlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(Color.Black.copy(alpha = 0.6f))
+                                .background(CCloudColors.SurfaceDark.copy(alpha = 0.85f))
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Box {
@@ -1184,13 +1296,13 @@ fun VideoPlayerScreen(
                                     Icon(
                                         imageVector = Icons.Default.Speed,
                                         contentDescription = "Playback speed",
-                                        tint = Color.White,
+                                        tint = DarkColorPalette.textPrimary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                     
                                     Text(
                                         text = String.format("%.2fx", playbackSpeed),
-                                        color = Color.White,
+                                        color = DarkColorPalette.textPrimary,
                                         style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -1201,14 +1313,14 @@ fun VideoPlayerScreen(
                                 DropdownMenu(
                                     expanded = showSpeedDropdown,
                                     onDismissRequest = { showSpeedDropdown = false },
-                                    modifier = Modifier.background(Color.Black)
+                                    modifier = Modifier.background(CCloudColors.SurfaceDark)
                                 ) {
                                     speedOptions.forEach { speed ->
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
                                                     text = String.format("%.2fx", speed),
-                                                    color = if (speed == playbackSpeed) MaterialTheme.colorScheme.primary else Color.White,
+                                                    color = if (speed == playbackSpeed) CCloudColors.AccentRed else DarkColorPalette.textPrimary,
                                                     fontFamily = FontManager.loadFontFamily(context, fontSettings.fontType)
                                                 )
                                             },
@@ -1226,7 +1338,7 @@ fun VideoPlayerScreen(
                             // Normal speed button
                             Text(
                                 text = "Normal",
-                                color = if (playbackSpeed == 1.0f) MaterialTheme.colorScheme.primary else Color.White,
+                                color = if (playbackSpeed == 1.0f) CCloudColors.AccentRed else DarkColorPalette.textPrimary,
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = if (playbackSpeed == 1.0f) FontWeight.Bold else FontWeight.Normal,
                                 modifier = Modifier
@@ -1246,7 +1358,7 @@ fun VideoPlayerScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color.Black.copy(alpha = 0.6f))
+                                .background(CCloudColors.SurfaceDark.copy(alpha = 0.85f))
                                 .clickable {
                                     resizeMode = when (resizeMode) {
                                         AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_FILL
@@ -1258,7 +1370,7 @@ fun VideoPlayerScreen(
                         ) {
                             Text(
                                 text = aspectLabel,
-                                color = Color.White,
+                                color = DarkColorPalette.textPrimary,
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium
                             )
@@ -1268,7 +1380,7 @@ fun VideoPlayerScreen(
 
                         Text(
                             text = formatTime(duration),
-                            color = Color.White,
+                            color = DarkColorPalette.textPrimary,
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontManager.loadFontFamily(context, fontSettings.fontType)
                         )
@@ -1331,11 +1443,14 @@ fun TrackSelectionDialog(
     
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = CCloudColors.SurfaceDark,
+        titleContentColor = DarkColorPalette.textPrimary,
+        textContentColor = DarkColorPalette.textPrimary,
         title = {
             Text(
                 text = "Track Selection",
                 style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface
+                color = DarkColorPalette.textPrimary
             )
         },
         text = {
@@ -1349,7 +1464,7 @@ fun TrackSelectionDialog(
                     Text(
                         text = "Audio Tracks",
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = DarkColorPalette.textPrimary,
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
                     
@@ -1359,7 +1474,7 @@ fun TrackSelectionDialog(
                             .fillMaxWidth()
                             .clickable { showAudioDropdown = true }
                             .background(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                color = CCloudColors.BackgroundOled,
                                 shape = RoundedCornerShape(8.dp)
                             )
                             .padding(16.dp)
@@ -1372,19 +1487,21 @@ fun TrackSelectionDialog(
                             Text(
                                 text = currentAudioSelection,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = DarkColorPalette.textPrimary
                             )
                             Icon(
                                 imageVector = Icons.Default.ArrowDropDown,
                                 contentDescription = "Expand audio tracks",
-                                tint = MaterialTheme.colorScheme.onSurface
+                                tint = DarkColorPalette.textPrimary
                             )
                         }
                         
                         DropdownMenu(
                             expanded = showAudioDropdown,
                             onDismissRequest = { showAudioDropdown = false },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(CCloudColors.SurfaceDark)
                         ) {
                             // None option
                             DropdownMenuItem(
@@ -1392,7 +1509,7 @@ fun TrackSelectionDialog(
                                     Text(
                                         text = "None",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        color = DarkColorPalette.textPrimary
                                     )
                                 },
                                 onClick = {
@@ -1417,7 +1534,7 @@ fun TrackSelectionDialog(
                                             Text(
                                                 text = trackName,
                                                 style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurface
+                                                color = DarkColorPalette.textPrimary
                                             )
                                         },
                                         onClick = {
@@ -1444,7 +1561,7 @@ fun TrackSelectionDialog(
                     Text(
                         text = "Subtitles",
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = DarkColorPalette.textPrimary,
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
                     
@@ -1454,7 +1571,7 @@ fun TrackSelectionDialog(
                             .fillMaxWidth()
                             .clickable { showSubtitleDropdown = true }
                             .background(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                color = CCloudColors.BackgroundOled,
                                 shape = RoundedCornerShape(8.dp)
                             )
                             .padding(16.dp)
@@ -1467,19 +1584,21 @@ fun TrackSelectionDialog(
                             Text(
                                 text = currentSubtitleSelection,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = DarkColorPalette.textPrimary
                             )
                             Icon(
                                 imageVector = Icons.Default.ArrowDropDown,
                                 contentDescription = "Expand subtitle tracks",
-                                tint = MaterialTheme.colorScheme.onSurface
+                                tint = DarkColorPalette.textPrimary
                             )
                         }
                         
                         DropdownMenu(
                             expanded = showSubtitleDropdown,
                             onDismissRequest = { showSubtitleDropdown = false },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(CCloudColors.SurfaceDark)
                         ) {
                             // None option
                             DropdownMenuItem(
@@ -1487,7 +1606,7 @@ fun TrackSelectionDialog(
                                     Text(
                                         text = "None",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        color = DarkColorPalette.textPrimary
                                     )
                                 },
                                 onClick = {
@@ -1512,7 +1631,7 @@ fun TrackSelectionDialog(
                                             Text(
                                                 text = trackName,
                                                 style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurface
+                                                color = DarkColorPalette.textPrimary
                                             )
                                         },
                                         onClick = {
@@ -1534,14 +1653,14 @@ fun TrackSelectionDialog(
                     Text(
                         text = "No subtitles available",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = DarkColorPalette.textSecondary
                     )
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("Close", color = MaterialTheme.colorScheme.primary)
+                Text("Close", color = CCloudColors.AccentRed)
             }
         }
     )
