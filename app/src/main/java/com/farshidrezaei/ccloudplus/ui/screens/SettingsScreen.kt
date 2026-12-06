@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import com.farshidrezaei.ccloudplus.BuildConfig
 import com.farshidrezaei.ccloudplus.core.network.DnsPreset
 import com.farshidrezaei.ccloudplus.core.network.OkHttpClientProvider
 import com.farshidrezaei.ccloudplus.core.theme.AppThemeMode
@@ -444,7 +445,7 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "CCloud+ نسخه ۲.۰.۱",
+                            text = "CCloud+ نسخه ${BuildConfig.VERSION_NAME}",
                             style = CCloudTypography.TitleMedium.copy(fontWeight = FontWeight.Bold),
                             color = Color.White
                         )

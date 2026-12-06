@@ -1,9 +1,11 @@
 package com.farshidrezaei.ccloudplus.core.config
 
+import com.farshidrezaei.ccloudplus.BuildConfig
+
 object AppConstants {
     const val APP_NAME = "CCloud+"
     const val APP_FULL_NAME = "CCloud Plus"
-    const val APP_VERSION = "2.0.3"
+    val APP_VERSION: String = BuildConfig.VERSION_NAME
     
     // Video player constants
     const val MAX_VIDEO_CACHE_SIZE_BYTES = 500L * 1024 * 1024 // 500 MB
