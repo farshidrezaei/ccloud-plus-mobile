@@ -1,7 +1,13 @@
 package com.farshidrezaei.ccloudplus.ui.screens
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -30,7 +36,11 @@ import com.farshidrezaei.ccloudplus.core.theme.CCloudColors
 import com.farshidrezaei.ccloudplus.core.theme.CCloudTheme
 import com.farshidrezaei.ccloudplus.core.theme.CCloudTypography
 import com.farshidrezaei.ccloudplus.core.theme.ThemeManager
+import com.farshidrezaei.ccloudplus.core.update.AppUpdateManager
+import com.farshidrezaei.ccloudplus.core.update.UpdateDownloadState
+import com.farshidrezaei.ccloudplus.core.update.UpdateInfo
 import com.farshidrezaei.ccloudplus.core.utils.DeviceUtils
+import kotlinx.coroutines.launch
 import com.farshidrezaei.ccloudplus.core.utils.StorageUtils
 import com.farshidrezaei.ccloudplus.data.model.SubtitleSettings
 import com.farshidrezaei.ccloudplus.data.model.VideoPlayerSettings
@@ -454,6 +464,148 @@ fun SettingsScreen(
                             style = CCloudTypography.BodyMedium,
                             color = CCloudColors.TextSecondary
                         )
+
+                        val updateState by AppUpdateManager.updateState.collectAsState()
+                        val coroutineScope = rememberCoroutineScope()
+                        var pendingUpdateDownload by remember { mutableStateOf<UpdateInfo?>(null) }
+                        val notifPermissionLauncher = rememberLauncherForActivityResult(
+                            contract = ActivityResultContracts.RequestPermission()
+                        ) { _ ->
+                            pendingUpdateDownload?.let { info ->
+                                pendingUpdateDownload = null
+                                AppUpdateManager.downloadAndInstall(context, info)
+                            }
+                        }
+
+                        val startDownloadWithPermission: (UpdateInfo) -> Unit = { info ->
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                pendingUpdateDownload = info
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                AppUpdateManager.downloadAndInstall(context, info)
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(2.dp))
+
+                        when (val state = updateState) {
+                            is UpdateDownloadState.Idle,
+                            is UpdateDownloadState.UpToDate -> {
+                                if (state is UpdateDownloadState.UpToDate) {
+                                    Text(
+                                        text = "نسخه فعلی (${state.currentVersion}) به‌روز است.",
+                                        style = CCloudTypography.BodySmall,
+                                        color = CCloudColors.SuccessGreen
+                                    )
+                                }
+                                GlassButton(
+                                    text = "بررسی نسخه جدید",
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            AppUpdateManager.checkForUpdate(context, userInitiated = true)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            is UpdateDownloadState.Checking -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(vertical = 4.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = CCloudColors.AccentRed,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "در حال بررسی نسخه جدید...",
+                                        style = CCloudTypography.BodySmall,
+                                        color = CCloudColors.TextSecondary
+                                    )
+                                }
+                            }
+                            is UpdateDownloadState.UpdateAvailable -> {
+                                Text(
+                                    text = "نسخه جدید ${state.info.latestVersion} منتشر شده است.",
+                                    style = CCloudTypography.BodySmall,
+                                    color = CCloudColors.AccentRed
+                                )
+                                GlassButton(
+                                    text = "دانلود نسخه جدید (${state.info.latestVersion})",
+                                    onClick = { startDownloadWithPermission(state.info) },
+                                    isPrimary = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            is UpdateDownloadState.Downloading -> {
+                                val dlText = if (state.totalBytes > 0) {
+                                    String.format(
+                                        "در حال دانلود... %d%% (%.1f / %.1f MB)",
+                                        state.progressPercent,
+                                        state.downloadedBytes / (1024f * 1024f),
+                                        state.totalBytes / (1024f * 1024f)
+                                    )
+                                } else {
+                                    "در حال دانلود... ${state.progressPercent}%"
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = dlText,
+                                        style = CCloudTypography.BodySmall,
+                                        color = CCloudColors.TextPrimary
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { state.progressPercent / 100f },
+                                        color = CCloudColors.AccentRed,
+                                        trackColor = Color.White.copy(alpha = 0.15f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                    )
+                                }
+                            }
+                            is UpdateDownloadState.ReadyToInstall -> {
+                                Text(
+                                    text = "نسخه ${state.info.latestVersion} دانلود شد و آماده نصب است.",
+                                    style = CCloudTypography.BodySmall,
+                                    color = CCloudColors.SuccessGreen
+                                )
+                                GlassButton(
+                                    text = "شروع نصب (${state.info.latestVersion})",
+                                    onClick = { AppUpdateManager.installApk(context, state.apkFile) },
+                                    isPrimary = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            is UpdateDownloadState.Error -> {
+                                Text(
+                                    text = state.message,
+                                    style = CCloudTypography.BodySmall,
+                                    color = CCloudColors.ErrorRed
+                                )
+                                GlassButton(
+                                    text = if (state.info != null) "تلاش مجدد دانلود" else "بررسی مجدد نسخه جدید",
+                                    onClick = {
+                                        if (state.info != null) {
+                                            startDownloadWithPermission(state.info)
+                                        } else {
+                                            coroutineScope.launch {
+                                                AppUpdateManager.checkForUpdate(context, userInitiated = true)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
 
                         Spacer(modifier = Modifier.height(4.dp))
 

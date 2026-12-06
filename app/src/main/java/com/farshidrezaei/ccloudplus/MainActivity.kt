@@ -1,11 +1,16 @@
 package com.farshidrezaei.ccloudplus
 
+import android.Manifest
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -100,6 +105,16 @@ fun MainApp() {
 
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var isUpdateToastDismissed by remember { mutableStateOf(false) }
+    var pendingDownloadUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        pendingDownloadUpdate?.let { info ->
+            pendingDownloadUpdate = null
+            AppUpdateManager.downloadAndInstall(context, info)
+        }
+    }
 
     LaunchedEffect(Unit) {
         availableUpdate = AppUpdateManager.checkForUpdate(context)
@@ -175,7 +190,17 @@ fun MainApp() {
                         updateInfo = updateToShow,
                         onDownload = {
                             isUpdateToastDismissed = true
-                            AppUpdateManager.downloadAndInstall(context, updateToShow)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                pendingDownloadUpdate = updateToShow
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                AppUpdateManager.downloadAndInstall(context, updateToShow)
+                            }
                         },
                         onDismiss = { isUpdateToastDismissed = true }
                     )
